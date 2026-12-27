@@ -16,7 +16,7 @@ jobs:
       - name: Desempacotar o projeto enviado
         run: |
           if ls m3d-*.zip >/dev/null 2>&1 && [ ! -f settings.gradle.kts ]; then
-            unzip -q m3d-*.zip
+            unzip -o -q m3d-*.zip
           fi
           test -f settings.gradle.kts || { echo "::error::settings.gradle.kts não encontrado. Envie o m3d-v05.zip na raiz."; exit 1; }
 
