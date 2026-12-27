@@ -1,9 +1,14 @@
 name: APK
 
-# Gera o APK na nuvem.
-# - push no ramo principal ou manual: testes + APK de depuração, publicado em Releases
-# - outros ramos e pull request: testes + APK só como artifact
-# - tag v*: APK de lançamento assinado (precisa dos Secrets), publicado em Releases
+# Gera o APK na nuvem. Em todo push as duas variantes são compiladas (nada é pulado).
+# - ramo principal (ou manual nele): atualiza o README do repositório com o do zip
+#   e publica os APKs em Releases
+# - outros ramos e pull request: testes + APKs só como artifact
+# - tag v*: exige a sua chave de lançamento (Secrets)
+#
+# Secrets opcionais (obrigatórios só em tag v*):
+#   M3D_KEYSTORE_B64, M3D_KEYSTORE_PASSWORD, M3D_KEY_ALIAS, M3D_KEY_PASSWORD
+# Sem eles o APK de lançamento é assinado com app/debug.p12 (chave pública, só para teste).
 
 on:
   push:
@@ -27,12 +32,42 @@ env:
   GRADLE_VERSION: "9.9.4"
 
 jobs:
+  docs:
+    name: Atualizar README do repositório
+    if: github.event_name != 'pull_request' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v7
+
+      - name: Sobrescrever README e documentos com os do zip (unzip -o)
+        run: |
+          ZIP=$(ls m3d*.zip 2>/dev/null | sort -V | tail -n1)
+          if [ -z "$ZIP" ]; then
+            echo "Sem zip: nada a atualizar"
+            exit 0
+          fi
+          unzip -o -q "$ZIP" -d "$RUNNER_TEMP/zip"
+          cp -f "$RUNNER_TEMP"/zip/*.md .
+          git add -- *.md
+          if git diff --cached --quiet; then
+            echo "Documentos já estão em dia"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "docs: atualiza README a partir de $ZIP"
+          git pull --rebase
+          git push
+
   build:
     name: Testes e APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    outputs:
-      apk-name: ${{ steps.names.outputs.apk }}
 
     steps:
       - name: Baixar o código
@@ -43,7 +78,7 @@ jobs:
           ZIP=$(ls m3d*.zip 2>/dev/null | sort -V | tail -n1)
           if [ -n "$ZIP" ]; then
             echo "Extraindo: $ZIP"
-            unzip -oq "$ZIP"
+            unzip -o -q "$ZIP"
           fi
           if [ ! -f settings.gradle.kts ]; then
             echo "::error::Não achei settings.gradle.kts na raiz do repositório. Envie o m3d*.zip ou os arquivos do projeto."
@@ -83,55 +118,58 @@ jobs:
           ctest --test-dir build-host --output-on-failure
 
       - name: Decodificar chave de lançamento
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           KEYSTORE_B64: ${{ secrets.M3D_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.M3D_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.M3D_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.M3D_KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_B64" ]; then
-            echo "::error::Falta o Secret M3D_KEYSTORE_B64. Sem a chave não há APK de lançamento."
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "::error::Tag de versão exige o Secret M3D_KEYSTORE_B64."
             exit 1
+          else
+            echo "::warning::Sem Secrets: APK de lançamento assinado com a chave de TESTE (app/debug.p12)."
+            cp app/debug.p12 "$RUNNER_TEMP/release.p12"
+            STORE_PASSWORD=android
+            KEY_ALIAS=androiddebugkey
+            KEY_PASSWORD=android
           fi
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
-          echo "M3D_KEYSTORE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+          {
+            echo "M3D_KEYSTORE=$RUNNER_TEMP/release.p12"
+            echo "M3D_KEYSTORE_PASSWORD=$STORE_PASSWORD"
+            echo "M3D_KEY_ALIAS=$KEY_ALIAS"
+            echo "M3D_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
 
       - name: Compilar APK de depuração
-        if: "!startsWith(github.ref, 'refs/tags/v')"
         run: gradle :app:assembleDebug --no-daemon
 
       - name: Compilar APK de lançamento
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          M3D_KEYSTORE_PASSWORD: ${{ secrets.M3D_KEYSTORE_PASSWORD }}
-          M3D_KEY_ALIAS: ${{ secrets.M3D_KEY_ALIAS }}
-          M3D_KEY_PASSWORD: ${{ secrets.M3D_KEY_PASSWORD }}
         run: gradle :app:assembleRelease --no-daemon
 
       - name: Conferir alinhamento de 16 KB
         run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
-          else
-            APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
-          fi
-          "$ANDROID_HOME/build-tools/${BUILD_TOOLS}/zipalign" -c -P 16 -v 4 "$APK"
+          for APK in app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk; do
+            "$ANDROID_HOME/build-tools/${BUILD_TOOLS}/zipalign" -c -P 16 4 "$APK"
+          done
 
-      - name: Nomear o APK
-        id: names
+      - name: Nomear os APKs
         run: |
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            SRC=$(ls app/build/outputs/apk/release/*.apk | head -n1)
-            NAME="m3d-${GITHUB_REF_NAME}.apk"
+            NAME="m3d-${GITHUB_REF_NAME}"
           else
-            SRC=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
-            NAME="m3d-debug-${GITHUB_SHA::7}.apk"
+            NAME="m3d-${GITHUB_SHA::7}"
           fi
           mkdir -p dist
-          cp "$SRC" "dist/$NAME"
-          (cd dist && sha256sum "$NAME" > "$NAME.sha256")
-          echo "apk=$NAME" >> "$GITHUB_OUTPUT"
-          cat "dist/$NAME.sha256"
+          cp "$(ls app/build/outputs/apk/release/*.apk | head -n1)" "dist/$NAME.apk"
+          cp "$(ls app/build/outputs/apk/debug/*.apk | head -n1)" "dist/$NAME-debug.apk"
+          cd dist
+          for f in *.apk; do sha256sum "$f" > "$f.sha256"; done
+          cat *.sha256
 
-      - name: Guardar APK como artifact
+      - name: Guardar APKs como artifact
         uses: actions/upload-artifact@v7
         with:
           name: m3d-apk
@@ -147,13 +185,13 @@ jobs:
       contents: write
 
     steps:
-      - name: Baixar o APK
+      - name: Baixar os APKs
         uses: actions/download-artifact@v8
         with:
           name: m3d-apk
           path: dist/
 
-      - name: Criar a release com o APK
+      - name: Criar a release com os APKs
         uses: softprops/action-gh-release@v3
         with:
           # tag v*: usa a própria tag; ramo principal: cria build-NÚMERO
