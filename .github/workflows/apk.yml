@@ -1,0 +1,50 @@
+name: APK
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ github.token }}
+
+      - name: Desempacotar o projeto enviado
+        run: |
+          if ls m3d-*.zip >/dev/null 2>&1 && [ ! -f settings.gradle.kts ]; then
+            unzip -q m3d-*.zip
+          fi
+          test -f settings.gradle.kts || { echo "::error::settings.gradle.kts não encontrado. Envie o m3d-v05.zip na raiz."; exit 1; }
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '9.9.4' }
+
+      - name: SDK e NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Testes do núcleo
+        run: |
+          cmake -S . -B build-host
+          cmake --build build-host
+          ctest --test-dir build-host --output-on-failure
+
+      - name: Compilar APK de teste
+        run: |
+          gradle --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk m3d-debug.apk
+
+      - name: Publicar em Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-$GITHUB_RUN_NUMBER" m3d-debug.apk --prerelease \
+            --target "$GITHUB_SHA" --title "Build de teste $GITHUB_RUN_NUMBER" \
+            --notes "Toque em m3d-debug.apk para baixar."
