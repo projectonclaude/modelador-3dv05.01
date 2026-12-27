@@ -1,48 +1,152 @@
 name: APK
+
+# Gera o APK na nuvem.
+# - push e pull request: testes do core + APK de depuração (artifact)
+# - manual (workflow_dispatch): mesmo que o push
+# - tag v* (ex.: v05.02.3): APK de lançamento assinado, publicado em GitHub Releases
+
 on:
   push:
-    branches: ['**']
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
   workflow_dispatch:
+
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NDK_VERSION: "28.2.13676358"
+  CMAKE_VERSION: "3.22.1"
+  BUILD_TOOLS: "36.0.0"
+  PLATFORM: "android-37.1"
+  GRADLE_VERSION: "9.9.4"
+
 jobs:
-  apk:
+  build:
+    name: Testes e APK
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      apk-name: ${{ steps.names.outputs.apk }}
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Baixar o código
+        uses: actions/checkout@v4
 
-      - name: Desempacotar o zip de versão mais alta
+      - name: Instalar JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Instalar Gradle ${{ env.GRADLE_VERSION }}
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Instalar SDK, NDK e CMake
         run: |
-          zip=$(ls m3d-*.zip 2>/dev/null | sort -V | tail -n 1)
-          [ -n "$zip" ] || { echo "::error::Nenhum m3d-*.zip na raiz do repositório."; exit 1; }
-          echo "Usando $zip"
-          unzip -o -q "$zip" -x '.github/*'
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(ls -d $ANDROID_HOME/cmdline-tools/*/bin/sdkmanager | head -n1)"
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          "$SDKMANAGER" --install \
+            "platforms;${PLATFORM}" \
+            "build-tools;${BUILD_TOOLS}" \
+            "ndk;${NDK_VERSION}" \
+            "cmake;${CMAKE_VERSION}"
 
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '9.9.4' }
-
-      - name: SDK e NDK
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
-
-      - name: Testes do núcleo
+      - name: Testes do core (com sanitizers)
         run: |
           cmake -S . -B build-host
-          cmake --build build-host
+          cmake --build build-host --parallel
           ctest --test-dir build-host --output-on-failure
 
-      - name: Compilar APK de teste
-        run: |
-          gradle --no-daemon assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk m3d-debug.apk
-
-      - name: Publicar em Releases
+      - name: Decodificar chave de lançamento
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
-          GH_TOKEN: ${{ github.token }}
+          KEYSTORE_B64: ${{ secrets.M3D_KEYSTORE_B64 }}
         run: |
-          gh release create "build-$GITHUB_RUN_NUMBER" m3d-debug.apk --prerelease \
-            --target "$GITHUB_SHA" --title "Build de teste $GITHUB_RUN_NUMBER" \
-            --notes "Toque em m3d-debug.apk para baixar."
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Falta o Secret M3D_KEYSTORE_B64. Sem a chave não há APK de lançamento."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          echo "M3D_KEYSTORE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+
+      - name: Compilar APK de depuração
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: Compilar APK de lançamento
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          M3D_KEYSTORE_PASSWORD: ${{ secrets.M3D_KEYSTORE_PASSWORD }}
+          M3D_KEY_ALIAS: ${{ secrets.M3D_KEY_ALIAS }}
+          M3D_KEY_PASSWORD: ${{ secrets.M3D_KEY_PASSWORD }}
+        run: gradle :app:assembleRelease --no-daemon
+
+      - name: Conferir alinhamento de 16 KB
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
+          else
+            APK=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
+          fi
+          "$ANDROID_HOME/build-tools/${BUILD_TOOLS}/zipalign" -c -P 16 -v 4 "$APK"
+
+      - name: Nomear o APK
+        id: names
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            SRC=$(ls app/build/outputs/apk/release/*.apk | head -n1)
+            NAME="m3d-${GITHUB_REF_NAME}.apk"
+          else
+            SRC=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
+            NAME="m3d-debug-${GITHUB_SHA::7}.apk"
+          fi
+          mkdir -p dist
+          cp "$SRC" "dist/$NAME"
+          (cd dist && sha256sum "$NAME" > "$NAME.sha256")
+          echo "apk=$NAME" >> "$GITHUB_OUTPUT"
+          cat "dist/$NAME.sha256"
+
+      - name: Guardar APK como artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: m3d-apk
+          path: dist/
+          retention-days: 30
+
+  release:
+    name: Publicar em GitHub Releases
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Baixar o APK
+        uses: actions/download-artifact@v4
+        with:
+          name: m3d-apk
+          path: dist/
+
+      - name: Criar a release com o APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "Modelador 3D ${{ github.ref_name }}"
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.apk
+            dist/*.sha256
