@@ -10,15 +10,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          token: ${{ github.token }}
 
-      - name: Desempacotar o projeto enviado
+      - name: Desempacotar o zip de versão mais alta
         run: |
-          if ls m3d-*.zip >/dev/null 2>&1 && [ ! -f settings.gradle.kts ]; then
-            unzip -o -q m3d-*.zip
-          fi
-          test -f settings.gradle.kts || { echo "::error::settings.gradle.kts não encontrado. Envie o m3d-v05.zip na raiz."; exit 1; }
+          zip=$(ls m3d-*.zip 2>/dev/null | sort -V | tail -n 1)
+          [ -n "$zip" ] || { echo "::error::Nenhum m3d-*.zip na raiz do repositório."; exit 1; }
+          echo "Usando $zip"
+          unzip -o -q "$zip" -x '.github/*'
 
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
