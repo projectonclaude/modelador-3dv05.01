@@ -204,4 +204,3 @@ jobs:
           files: |
             dist/*.apk
             dist/*.sha256
-
