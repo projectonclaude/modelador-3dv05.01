@@ -3,7 +3,7 @@ name: APK
 # Gera o APK na nuvem.
 # - push e pull request: testes do core + APK de depuração (artifact)
 # - manual (workflow_dispatch): mesmo que o push
-# - tag v* (ex.: v05.02.3): APK de lançamento assinado, publicado em GitHub Releases
+# - tag v* (ex.: v05.02.5): APK de lançamento assinado, publicado em GitHub Releases
 
 on:
   push:
