@@ -1,9 +1,9 @@
 name: APK
 
 # Gera o APK na nuvem.
-# - push e pull request: testes do core + APK de depuração (artifact)
-# - manual (workflow_dispatch): mesmo que o push
-# - tag v* (ex.: v05.02.5): APK de lançamento assinado, publicado em GitHub Releases
+# - push no ramo principal ou manual: testes + APK de depuração, publicado em Releases
+# - outros ramos e pull request: testes + APK só como artifact
+# - tag v*: APK de lançamento assinado (precisa dos Secrets), publicado em Releases
 
 on:
   push:
@@ -51,7 +51,7 @@ jobs:
           fi
 
       - name: Instalar JDK 17 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -140,7 +140,7 @@ jobs:
   release:
     name: Publicar em GitHub Releases
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/v') || github.ref_name == github.event.repository.default_branch)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -155,10 +155,14 @@ jobs:
       - name: Criar a release com o APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: "Modelador 3D ${{ github.ref_name }}"
+          # tag v*: usa a própria tag; ramo principal: cria build-NÚMERO
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}
+          target_commitish: ${{ github.sha }}
+          name: "Modelador 3D ${{ github.ref_type == 'tag' && github.ref_name || format('teste #{0}', github.run_number) }}"
+          make_latest: "true"
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
             dist/*.apk
             dist/*.sha256
+
