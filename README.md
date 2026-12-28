@@ -18,3 +18,8 @@ CPU+GPU, ring/staging buffers, menos RAM; iluminação configurável; escultura 
 
 ## Licenças
 AGP, Gradle, Kotlin, Compose e AndroidX: Apache-2.0.
+
+## v01.03
+
+Menu Vista: **Iluminação** (4 presets, direção, intensidade, ambiente) e **Malha** (subdivisão 1x–3x, contagem de polígonos).
+LOD automático, reenvio parcial à GPU, medidor, subdivisão local, falloff e trava de eixo.
