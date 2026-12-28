@@ -195,9 +195,9 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           # tag v*: usa a própria tag; ramo principal: cria build-NÚMERO
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('genesis-v01.01-{0}', github.run_number) }}
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('genesis-v01.02-{0}', github.run_number) }}
           target_commitish: ${{ github.sha }}
-          name: "Genesis v01.01 ${{ github.ref_type == 'tag' && github.ref_name || format('teste #{0}', github.run_number) }}"
+          name: "Genesis v01.02 ${{ github.ref_type == 'tag' && github.ref_name || format('teste #{0}', github.run_number) }}"
           make_latest: "true"
           generate_release_notes: true
           fail_on_unmatched_files: true
