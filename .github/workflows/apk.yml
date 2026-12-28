@@ -2,7 +2,7 @@ name: APK
 
 # Gera o APK na nuvem. Em todo push as duas variantes são compiladas (nada é pulado).
 # - ramo principal (ou manual nele): atualiza o README do repositório com o do zip
-#   e publica o APK em Releases com a versão no nome (ex.: v06.0.12)
+#   e publica os APKs em Releases
 # - outros ramos e pull request: testes + APKs só como artifact
 # - tag v*: exige a sua chave de lançamento (Secrets)
 #
@@ -46,7 +46,7 @@ jobs:
 
       - name: Sobrescrever README e documentos com os do zip (unzip -o)
         run: |
-          ZIP=$(ls m3d*.zip 2>/dev/null | sort -V | tail -n1)
+          ZIP=$(ls genesis*.zip 2>/dev/null | sort -V | tail -n1)
           if [ -z "$ZIP" ]; then
             echo "Sem zip: nada a atualizar"
             exit 0
@@ -68,8 +68,6 @@ jobs:
     name: Testes e APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    outputs:
-      version: ${{ steps.nome.outputs.version }}
 
     steps:
       - name: Baixar o código
@@ -77,13 +75,13 @@ jobs:
 
       - name: Extrair o zip mais novo do projeto (se houver)
         run: |
-          ZIP=$(ls m3d*.zip 2>/dev/null | sort -V | tail -n1)
+          ZIP=$(ls genesis*.zip 2>/dev/null | sort -V | tail -n1)
           if [ -n "$ZIP" ]; then
             echo "Extraindo: $ZIP"
             unzip -o -q "$ZIP"
           fi
           if [ ! -f settings.gradle.kts ]; then
-            echo "::error::Não achei settings.gradle.kts na raiz do repositório. Envie o m3d*.zip ou os arquivos do projeto."
+            echo "::error::Não achei settings.gradle.kts na raiz do repositório. Envie o genesis*.zip ou os arquivos do projeto."
             exit 1
           fi
 
@@ -157,44 +155,31 @@ jobs:
             "$ANDROID_HOME/build-tools/${BUILD_TOOLS}/zipalign" -c -P 16 4 "$APK"
           done
 
-      - name: Nomear os APKs com a versão
-        id: nome
+      - name: Nomear os APKs
         run: |
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            VERSION="${GITHUB_REF_NAME}"
+            NAME="genesis-${GITHUB_REF_NAME}"
           else
-            # mesma versão que aparece em "Sobre" no app, ex.: v06.0.12
-            BASE=$(grep -oP 'versionName\s*=\s*"\K[0-9]+(\.[0-9]+)*' app/build.gradle.kts | head -n1)
-            if [ -z "$BASE" ]; then
-              echo "::error::Não achei a versão em app/build.gradle.kts"
-              exit 1
-            fi
-            VERSION="v${BASE}.${GITHUB_RUN_NUMBER}"
+            NAME="genesis-${GITHUB_SHA::7}"
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          mkdir -p dist dist-debug
-          cp "$(ls app/build/outputs/apk/release/*.apk | head -n1)" "dist/m3d-$VERSION.apk"
-          cp "$(ls app/build/outputs/apk/debug/*.apk | head -n1)" "dist-debug/m3d-$VERSION-debug.apk"
-          (cd dist && sha256sum *.apk | tee "m3d-$VERSION.apk.sha256")
+          mkdir -p dist
+          cp "$(ls app/build/outputs/apk/release/*.apk | head -n1)" "dist/$NAME.apk"
+          cp "$(ls app/build/outputs/apk/debug/*.apk | head -n1)" "dist/$NAME-debug.apk"
+          cd dist
+          for f in *.apk; do sha256sum "$f" > "$f.sha256"; done
+          cat *.sha256
 
-      - name: Guardar o APK como artifact
+      - name: Guardar APKs como artifact
         uses: actions/upload-artifact@v7
         with:
-          name: m3d-apk
+          name: genesis-apk
           path: dist/
-          retention-days: 30
-
-      - name: Guardar o APK de depuração (só para testes)
-        uses: actions/upload-artifact@v7
-        with:
-          name: m3d-debug
-          path: dist-debug/
           retention-days: 30
 
   release:
     name: Publicar em GitHub Releases
     needs: build
-    if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/v') || github.ref_name == github.event.repository.default_branch)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -203,17 +188,19 @@ jobs:
       - name: Baixar os APKs
         uses: actions/download-artifact@v8
         with:
-          name: m3d-apk
+          name: genesis-apk
           path: dist/
 
       - name: Criar a release com os APKs
         uses: softprops/action-gh-release@v3
         with:
-          # tag v*: usa a própria tag; ramo principal: v + versão do app + número do build
-          tag_name: ${{ needs.build.outputs.version }}
+          # tag v*: usa a própria tag; ramo principal: cria build-NÚMERO
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('genesis-v01.01-{0}', github.run_number) }}
           target_commitish: ${{ github.sha }}
-          name: "Modelador 3D ${{ needs.build.outputs.version }}"
+          name: "Genesis v01.01 ${{ github.ref_type == 'tag' && github.ref_name || format('teste #{0}', github.run_number) }}"
           make_latest: "true"
           generate_release_notes: true
           fail_on_unmatched_files: true
-          files: dist/*.apk
+          files: |
+            dist/*.apk
+            dist/*.sha256
