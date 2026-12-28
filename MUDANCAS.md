@@ -1,5 +1,12 @@
 # Mudanças
 
+## Layout mobile (Android ainda não compilado)
+- Cabeçalho compacto/expandido com menus de modo, pivô, encaixe, sobreposições, sombreado e raio-X
+- Barra lateral sobre a vista, recolhível, esquerda/direita, ferramentas por modo
+- Menu radial (toque ou segurar e deslizar) com submenus
+- Pendente (motor não tem): outros editores, orientação Local, gizmos, pintura de peso/textura, material/renderizado no visor
+- Pendente (interface): ícones no menu radial, opções do encaixe e raio da edição proporcional, testes de gesto/tela
+
 ## 06.0 (núcleo testado; Android não compilado)
 - Renderizador refeito para GPU fraca: três modos gráficos, resolução dinâmica, vértices compactos (ver `OTIMIZACOES.md`)
 - Cena pode ficar vazia; excluir todos os objetos; excluir todas as faces remove o objeto
